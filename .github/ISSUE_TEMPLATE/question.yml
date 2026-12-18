@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        有问题？请先查看 [README](https://github.com/GEMILUXVII/astrbot_plugin_jm_cosmos#readme) 和 [常见问题](https://github.com/GEMILUXVII/astrbot_plugin_jm_cosmos#常见问题) 部分。
+        有问题？请先查看 [README](https://github.com/YoungUsing/astrbot_plugin_jm_cosmos#readme) 和 [常见问题](https://github.com/YoungUsing/astrbot_plugin_jm_cosmos#常见问题) 部分。
 
   - type: checkboxes
     id: prerequisite

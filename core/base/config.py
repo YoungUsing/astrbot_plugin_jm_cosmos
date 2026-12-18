@@ -99,6 +99,10 @@ class JMConfigManager:
         return self.plugin_config.get("filename_show_password", False)
 
     @property
+    def file_transfer_mode(self) -> str:
+        return self.plugin_config.get("file_transfer_mode", "stream")
+
+    @property
     def auto_delete_after_send(self) -> bool:
         """发送后是否自动删除"""
         return self.plugin_config.get("auto_delete_after_send", True)

@@ -11,7 +11,7 @@
 <br>
 <div align="center">
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/VERSION-v2.7.6-E91E63?style=for-the-badge" alt="Version"></a>
-  <a href="https://github.com/GEMILUXVII/astrbot_plugin_jm_cosmos/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-009688?style=for-the-badge" alt="License"></a>
+  <a href="https://github.com/YoungUsing/astrbot_plugin_jm_cosmos/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-009688?style=for-the-badge" alt="License"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/PYTHON-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python"></a>
   <a href="https://github.com/AstrBotDevs/AstrBot"><img src="https://img.shields.io/badge/AstrBot-Compatible-00BFA5?style=for-the-badge&logo=robot&logoColor=white" alt="AstrBot Compatible"></a>
 </div>
@@ -19,7 +19,7 @@
 <div align="center">
   <a href="https://pypi.org/project/jmcomic/"><img src="https://img.shields.io/badge/JMCOMIC-≥2.7.0-9C27B0?style=for-the-badge" alt="JMComic"></a>
   <a href="https://github.com/botuniverse/onebot-11"><img src="https://img.shields.io/badge/OneBotv11-AIOCQHTTP-FF5722?style=for-the-badge&logo=qq&logoColor=white" alt="OneBot v11 Support"></a>
-  <a href="https://github.com/GEMILUXVII/astrbot_plugin_jm_cosmos"><img src="https://img.shields.io/badge/UPDATED-2026.06.18-2196F3?style=for-the-badge" alt="Updated"></a>
+  <a href="https://github.com/YoungUsing/astrbot_plugin_jm_cosmos"><img src="https://img.shields.io/badge/UPDATED-2026.06.18-2196F3?style=for-the-badge" alt="Updated"></a>
 </div>
 
 ## 介绍
@@ -62,13 +62,15 @@ JM-Cosmos II 是一个基于 AstrBot 开发的 JM 漫画下载插件，支持漫
 
 ### 1. 下载插件
 
-将插件下载到 AstrBot 的插件目录 `data/plugins/`
+可通过 AstrBot 面板安装，或将仓库下载到 `data/plugins/astrbot_plugin_jm_cosmos/`。
 
 ### 2. 安装依赖
 
+插件加载时会导入下列依赖。缺少模块时，支持自动补装的 AstrBot 会根据 `requirements.txt` 安装依赖并重试。如果自动安装失败，请查看 AstrBot 日志，在运行 AstrBot 的 Python 环境中执行以下命令，然后重载插件。
+
 ```bash
-cd data/plugins/jm_cosmos2
-pip install -r requirements.txt
+cd data/plugins/astrbot_plugin_jm_cosmos
+python -m pip install -r requirements.txt
 ```
 
 **必须安装的依赖：**
@@ -78,12 +80,6 @@ pip install -r requirements.txt
 | `jmcomic>=2.7.0` | JM 漫画下载核心库 |
 | `pymupdf>=1.23.0` | PDF 打包支持      |
 | `pyzipper>=0.3.6` | 加密 ZIP 支持     |
-
-> [!NOTE]
-> 从 v2.6.8 起，插件在首次安装、依赖尚未就绪时不会因 `jmcomic` 缺失而导入失败；相关功能会在运行时提示依赖未安装。下载、搜索和登录功能仍需要安装 `jmcomic>=2.7.0`。
-
-> [!WARNING]
-> 如果不安装 `pyzipper`，默认可发送 zip 文件，但 ZIP 文件将**无法加密**！
 
 ### 3. 重启 AstrBot
 
@@ -310,6 +306,7 @@ pip install -r requirements.txt
 | `pack_format`            | 打包格式 (zip/pdf/long_img/none) | `zip`    | long_img 为纵向长图(过长分段打包 zip)；none 为不打包、仅本地保存不发送 |
 | `pack_password`          | 打包密码                   | 空             | **强烈建议设置，可降低风控** |
 | `filename_show_password` | 文件名显示密码提示         | `false`        | 开启后文件名末尾添加 #PWxxx |
+| `file_transfer_mode` | QQ 文件传输方式 | `stream` | NapCat 分块上传，可切换为 `astrbot` 使用框架发送 |
 | `auto_delete_after_send` | 发送后自动删除             | `true`         |  |
 | `send_cover_preview`     | 发送封面预览               | `true`         |  |
 | `show_download_progress` | 发送下载进度               | `true`         | 按 25% 步进推送，关闭可减少刷屏 |
@@ -382,33 +379,14 @@ proxy_url: http://127.0.0.1:7890
 
 **A:** 在「启用的群列表」中填写群号（逗号分隔），如：`123456789,987654321`
 
-### Q: Docker 部署时文件发送失败？
+### Q: AstrBot 和 NapCat 分开部署，需要共享卷吗？
 
-> [!IMPORTANT]
-> **AstrBot 和 NapCat 分离部署时，必须配置共享卷才能发送文件！**
+默认的 `stream` 模式无需共享卷，也无需改动 AstrBot 的全局 `callback_api_base`。整本、单章和增量下载都会通过现有 OneBot 连接将文件分块上传到 NapCat，随后由 NapCat 发送 QQ 文件。其他平台仍使用 AstrBot 原有的发送方式。
 
-当 AstrBot 和 NapCat（或其他 OneBot 实现）部署在不同 Docker 容器中时，可能会遇到以下错误：
-
-- `识别URL失败, uri= /AstrBot/data/plugin_data/jm_cosmos2/downloads/...`
-- `文件消息缺少参数`
-
-**原因**：两个容器的文件系统是隔离的，NapCat 无法访问 AstrBot 容器内的文件。
-
-**解决方案**：在 NapCat 的 `docker-compose.yml` 中添加 volume 映射，使其能访问 AstrBot 的数据目录：
-
-```yaml
-    volumes:
-      - ./ntqq:/app/.config/QQ
-      - ./napcat/config:/app/napcat/config
-      - /root/AstrBot/data:/AstrBot/data 
-      # 映射 AstrBot 数据目录，使 NapCat 可以访问下载的文件
-```
-
-> [!NOTE]
-> 将 `/root/AstrBot/data` 替换为您服务器上 AstrBot 数据目录的实际路径。
-
-> [!TIP]
-> 修改后需要重建容器：`docker-compose down && docker-compose up -d`
+- 请使用支持 `upload_file_stream` 的 NapCat，并确保 NapCat 有足够的临时存储和合并文件所需的内存。跨公网部署建议使用 WSS 或可信私网。
+- 每块原始数据为 512 KiB。如果使用反向代理，请允许至少 1 MiB 的 WebSocket 消息。插件请求 NapCat 在合并完成 10 分钟后删除临时文件。
+- 群聊和私聊中，下载摘要与文件分开发送。开启自动撤回时，两条消息分别安排撤回。发送未确认时插件不会重发或切换到外网回调，本地文件会保留，请留意磁盘占用。
+- 使用不支持该接口的 OneBot 实现时，可手动将 `file_transfer_mode` 改为 `astrbot`。该模式沿用框架的全局回调地址或本地路径，请确认对应文件可被 OneBot 端访问。
 
 ### Q: 文件发送失败，提示 "rich media transfer failed"？
 

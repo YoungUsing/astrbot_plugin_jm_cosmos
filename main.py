@@ -7,6 +7,11 @@ JM-Cosmos II - AstrBot JM漫画下载插件
 import asyncio
 from pathlib import Path
 
+# 在 core 缓存依赖可用状态前，让 AstrBot 捕获缺包异常、补装并重试导入。
+import fitz  # noqa: F401  # PyMuPDF
+import jmcomic
+import pyzipper  # noqa: F401
+
 import astrbot.api.message_components as Comp
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
@@ -23,6 +28,7 @@ from .core import (
     classify_exception,
 )
 from .utils import MessageFormatter, generate_album_filename, send_with_recall
+from .utils.napcat import send_stream_file
 
 # 插件名称常量
 PLUGIN_NAME = "jm_cosmos2"
@@ -33,7 +39,7 @@ PLUGIN_NAME = "jm_cosmos2"
     "GEMILUXVII",
     "JM漫画下载插件 - 支持搜索、下载禁漫天堂的漫画本子，支持加密PDF/ZIP打包",
     "2.7.6",
-    "https://github.com/GEMILUXVII/astrbot_plugin_jm_cosmos",
+    "https://github.com/YoungUsing/astrbot_plugin_jm_cosmos",
 )
 class JMCosmosPlugin(Star):
     """AstrBot JM漫画下载插件"""
@@ -105,11 +111,6 @@ class JMCosmosPlugin(Star):
         目录的 jmcomic_debug/ 下（由 jmcomic 决定）。
         """
         try:
-            from .core.jmcomic_loader import import_jmcomic
-
-            jmcomic = import_jmcomic()
-            if jmcomic is None:
-                return
             cfg = jmcomic.JmModuleConfig
             if hasattr(cfg, "FLAG_DUMP_HTML_ON_REGEX_ERROR"):
                 cfg.FLAG_DUMP_HTML_ON_REGEX_ERROR = True
@@ -309,46 +310,8 @@ class JMCosmosPlugin(Star):
                 output_name=output_name,
             )
 
-            result_msg = MessageFormatter.format_download_result(result, pack_result)
-
-            if (
-                pack_result.success
-                and pack_result.output_path
-                and pack_result.format != "none"
-            ):
-                # 构建文件路径 - 调试输出
-                file_path_str = str(pack_result.output_path)
-                logger.info(f"准备发送文件: {file_path_str}")
-
-                # 构建消息链
-                from astrbot.api.event import MessageChain
-
-                file_chain = MessageChain(
-                    [
-                        Comp.Plain(result_msg),
-                        Comp.File(
-                            name=pack_result.output_path.name,
-                            file=file_path_str,
-                        ),
-                    ]
-                )
-
-                # 根据配置决定是否使用自动撤回
-                if self.config_manager.auto_recall_enabled:
-                    await send_with_recall(
-                        event,
-                        file_chain,
-                        self.config_manager.auto_recall_delay,
-                    )
-                else:
-                    yield event.chain_result(file_chain.chain)
-
-                # 自动清理
-                if self.config_manager.auto_delete_after_send:
-                    JMPacker.cleanup(result.save_path)
-                    JMPacker.cleanup(pack_result.output_path)
-            else:
-                yield event.plain_result(result_msg)
+            async for msg in self._emit_packed_file(event, result, pack_result):
+                yield msg
 
         except Exception as e:
             logger.error(f"下载本子失败: {e}")
@@ -466,44 +429,8 @@ class JMCosmosPlugin(Star):
                 output_name=output_name,
             )
 
-            result_msg = MessageFormatter.format_download_result(result, pack_result)
-
-            if (
-                pack_result.success
-                and pack_result.output_path
-                and pack_result.format != "none"
-            ):
-                file_path_str = str(pack_result.output_path)
-                logger.info(f"准备发送章节文件: {file_path_str}")
-
-                # 构建消息链
-                from astrbot.api.event import MessageChain
-
-                file_chain = MessageChain(
-                    [
-                        Comp.Plain(result_msg),
-                        Comp.File(
-                            name=pack_result.output_path.name,
-                            file=file_path_str,
-                        ),
-                    ]
-                )
-
-                # 根据配置决定是否使用自动撤回
-                if self.config_manager.auto_recall_enabled:
-                    await send_with_recall(
-                        event,
-                        file_chain,
-                        self.config_manager.auto_recall_delay,
-                    )
-                else:
-                    yield event.chain_result(file_chain.chain)
-
-                if self.config_manager.auto_delete_after_send:
-                    JMPacker.cleanup(result.save_path)
-                    JMPacker.cleanup(pack_result.output_path)
-            else:
-                yield event.plain_result(result_msg)
+            async for msg in self._emit_packed_file(event, result, pack_result):
+                yield msg
 
         except Exception as e:
             logger.error(f"下载章节失败: {e}")
@@ -1243,24 +1170,36 @@ class JMCosmosPlugin(Star):
             and pack_result.output_path
             and pack_result.format != "none"
         ):
-            from astrbot.api.event import MessageChain
-
-            file_chain = MessageChain(
-                [
-                    Comp.Plain(result_msg),
-                    Comp.File(
-                        name=pack_result.output_path.name,
-                        file=str(pack_result.output_path),
-                    ),
-                ]
-            )
-
-            if self.config_manager.auto_recall_enabled:
-                await send_with_recall(
-                    event, file_chain, self.config_manager.auto_recall_delay
-                )
+            config = self.config_manager
+            path = pack_result.output_path
+            if (
+                event.get_platform_name() == "aiocqhttp"
+                and config.file_transfer_mode == "stream"
+            ):
+                try:
+                    await send_stream_file(
+                        event,
+                        path,
+                        result_msg,
+                        config.auto_recall_delay if config.auto_recall_enabled else 0,
+                    )
+                except Exception as exc:
+                    logger.error(f"NapCat 文件传输失败，保留本地文件: {exc}")
+                    yield event.plain_result(
+                        "⚠️ 文件发送未确认，已保留本地文件，未重发。"
+                        "请检查 OneBot 连接及 NapCat 是否支持 upload_file_stream。"
+                    )
+                    return
             else:
-                yield event.chain_result(file_chain.chain)
+                from astrbot.api.event import MessageChain
+
+                file_chain = MessageChain(
+                    [Comp.Plain(result_msg), Comp.File(name=path.name, file=str(path))]
+                )
+                if config.auto_recall_enabled:
+                    await send_with_recall(event, file_chain, config.auto_recall_delay)
+                else:
+                    yield event.chain_result(file_chain.chain)
 
             if self.config_manager.auto_delete_after_send:
                 JMPacker.cleanup(result.save_path)

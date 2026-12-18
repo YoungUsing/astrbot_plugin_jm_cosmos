@@ -86,6 +86,13 @@
     "hint": "开启后在文件名末尾添加 #PWxxx 提示（仅当设置了密码时生效）。注意：会把打包密码暴露在文件名/聊天记录/日志中，请谨慎开启",
     "default": false
   },
+  "file_transfer_mode": {
+    "type": "string",
+    "description": "QQ 文件传输方式",
+    "hint": "stream 使用 NapCat 的 upload_file_stream 分块上传，无需共享卷或回调地址。astrbot 使用框架原有发送方式，可能使用全局回调地址。",
+    "default": "stream",
+    "options": ["stream", "astrbot"]
+  },
   "auto_delete_after_send": {
     "type": "bool",
     "description": "发送后自动删除",
