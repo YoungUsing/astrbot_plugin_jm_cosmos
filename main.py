@@ -5,6 +5,7 @@ JM-Cosmos II - AstrBot JM漫画下载插件
 """
 
 import asyncio
+from copy import copy
 from pathlib import Path
 
 # 在 core 缓存依赖可用状态前，让 AstrBot 捕获缺包异常、补装并重试导入。
@@ -28,6 +29,7 @@ from .core import (
     classify_exception,
 )
 from .utils import MessageFormatter, generate_album_filename, send_with_recall
+from .utils.jm_request import TOOLS, parse_request
 from .utils.napcat import send_stream_file
 
 # 插件名称常量
@@ -193,6 +195,67 @@ class JMCosmosPlugin(Star):
         """下载失败时返还已预留的配额"""
         if reserved:
             self.quota_manager.refund(event.get_sender_id())
+
+    def _jm_request(self, event: AstrMessageEvent):
+        # 只读取用户直接发送的文本，排除引用消息、图片识别结果和模型上下文。
+        text = " ".join(c.text for c in event.get_messages() if isinstance(c, Comp.Plain))
+        return parse_request(text)
+
+    @filter.on_llm_request()
+    async def filter_jm_tools(self, event: AstrMessageEvent, req):
+        """只在当前请求的工具列表中保留匹配的 JM 操作。"""
+        if not req.func_tool or not any(t.name in TOOLS for t in req.func_tool.tools):
+            return
+        request = self._jm_request(event)
+        allowed = request[0] if request and self._check_permission(event)[0] else None
+        tools = copy(req.func_tool)
+        tools.tools = [t for t in tools.tools if t.name not in TOOLS or t.name == allowed]
+        req.func_tool = tools
+
+    @filter.llm_tool(name="jm_search")
+    async def jm_search(self, event: AstrMessageEvent) -> str:
+        """仅在用户本条消息明确要求在 JM 搜索关键词时调用。禁止用于通用搜索、推测意图或历史请求。自动读取原文。"""
+        request = self._jm_request(event)
+        if not request or request[0] != "jm_search":
+            return "用户未明确要求在 JM 搜索，未执行。"
+        allowed, reason = self._check_permission(event)
+        if not allowed:
+            return reason
+        try:
+            return await self._search_results(request[1], 1)
+        except Exception as exc:
+            return MessageFormatter.format_error(*classify_exception(exc))
+
+    @filter.llm_tool(name="jm_lookup")
+    async def jm_lookup(self, event: AstrMessageEvent) -> str:
+        """用户单独发送六位神秘小数字或明确询问 JM 编号时查询详情。不会搜索关键词或下载。"""
+        request = self._jm_request(event)
+        if not request or request[0] != "jm_lookup":
+            return "当前消息没有可查询的 JM 编号，未执行。"
+        allowed, reason = self._check_permission(event)
+        if not allowed:
+            return reason
+        try:
+            detail = await self.browser.get_album_detail(request[1])
+            if not detail:
+                return MessageFormatter.format_error("not_found")
+            return MessageFormatter.format_album_info(detail)
+        except Exception as exc:
+            return MessageFormatter.format_error(*classify_exception(exc))
+
+    @filter.llm_tool(name="jm_download")
+    async def jm_download(self, event: AstrMessageEvent):
+        """仅在用户本条消息明确要求下载并给出 JM 编号时调用。直接发送文件，不要重复调用。"""
+        request = self._jm_request(event)
+        if not request or request[0] != "jm_download":
+            yield "未收到明确的下载请求和编号，未执行。"
+            return
+        if event.get_extra("jm_cosmos2_download_started", False):
+            yield "本条消息已经处理过下载请求，请勿重复下载。"
+            return
+        event.set_extra("jm_cosmos2_download_started", True)
+        async for message in self.download_album_command(event, request[1]):
+            yield message
 
     @filter.command("jmhelp")
     async def help_command(self, event: AstrMessageEvent):
@@ -440,6 +503,28 @@ class JMCosmosPlugin(Star):
             if not download_succeeded:
                 self._refund_quota(event, quota_reserved)
 
+    @staticmethod
+    def _search_terms(raw_query: str) -> tuple[str, str]:
+        # 解析搜索类型前缀（tag:/author:/actor:/work:），默认综合搜索
+        mode = "site"
+        search_term = raw_query
+        for m in ("tag", "author", "actor", "work"):
+            if raw_query.lower().startswith(f"{m}:"):
+                mode = m
+                search_term = raw_query[len(m) + 1 :].strip()
+                break
+
+        return mode, search_term
+
+    async def _search_results(self, raw_query: str, page: int) -> str:
+        mode, search_term = self._search_terms(raw_query)
+        if not search_term:
+            return "❌ 搜索关键词不能为空"
+        results = await self.browser.search_albums(search_term, page, mode)
+        return MessageFormatter.format_search_results(
+            results[: self.config_manager.search_page_size], raw_query, page
+        )
+
     @filter.command("jms")
     async def search_command(
         self, event: AstrMessageEvent, keyword: str = None, page: int = 1
@@ -471,15 +556,7 @@ class JMCosmosPlugin(Star):
             yield event.plain_result("❌ 搜索关键词不能为空")
             return
 
-        # 解析搜索类型前缀（tag:/author:/actor:/work:），默认综合搜索
-        mode = "site"
-        search_term = raw_query
-        for m in ("tag", "author", "actor", "work"):
-            if raw_query.lower().startswith(f"{m}:"):
-                mode = m
-                search_term = raw_query[len(m) + 1 :].strip()
-                break
-
+        mode, search_term = self._search_terms(raw_query)
         if not search_term:
             yield event.plain_result("❌ 搜索关键词不能为空")
             return
@@ -500,17 +577,7 @@ class JMCosmosPlugin(Star):
                 f"🔍 正在搜索[{mode_name}]: {search_term} (第{page}页)..."
             )
 
-            results = await self.browser.search_albums(search_term, page, mode)
-
-            # 限制结果数量
-            page_size = self.config_manager.search_page_size
-            results = results[:page_size]
-
-            # 使用原始查询串（含前缀）以便翻页提示可复用
-            result_msg = MessageFormatter.format_search_results(
-                results, raw_query, page
-            )
-            yield event.plain_result(result_msg)
+            yield event.plain_result(await self._search_results(raw_query, page))
 
         except Exception as e:
             logger.error(f"搜索失败: {e}")
